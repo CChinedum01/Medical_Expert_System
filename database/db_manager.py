@@ -78,7 +78,8 @@ class DatabaseManager:
                     previous_injuries JSONB,
                     medications JSONB,
                     comorbidities JSONB,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(patient_id)
                 )
             """)
             
@@ -173,6 +174,11 @@ class DatabaseManager:
                 INSERT INTO medical_history (patient_id, family_history, previous_injuries, 
                                             medications, comorbidities)
                 VALUES (%s, %s, %s, %s, %s)
+                ON CONFLICT (patient_id) DO UPDATE SET
+                    family_history = EXCLUDED.family_history,
+                    previous_injuries = EXCLUDED.previous_injuries,
+                    medications = EXCLUDED.medications,
+                    comorbidities = EXCLUDED.comorbidities
             """, (
                 patient_id,
                 json.dumps(patient_data.get('family_history', [])),
@@ -184,6 +190,72 @@ class DatabaseManager:
         except Exception as e:
             self.connection.rollback()
             print(f"Error saving medical history: {e}")
+    
+    def get_patient(self, patient_id: int) -> Optional[Dict]:
+        """
+        Get complete patient information including medical history
+        
+        Args:
+            patient_id (int): Patient identifier
+            
+        Returns:
+            dict: Complete patient data
+        """
+        cursor = self.connection.cursor()
+        
+        try:
+            # Get patient demographics
+            cursor.execute("""
+                SELECT name, age, gender, weight, height, occupation, 
+                       activity_level, smoking, alcohol
+                FROM patients
+                WHERE patient_id = %s
+            """, (patient_id,))
+            
+            row = cursor.fetchone()
+            if not row:
+                return None
+            
+            patient_data = {
+                'patient_id': patient_id,
+                'name': row[0],
+                'age': row[1],
+                'gender': row[2],
+                'weight': float(row[3]) if row[3] else 0,
+                'height': float(row[4]) if row[4] else 0,
+                'occupation': row[5],
+                'activity_level': row[6],
+                'smoking': row[7],
+                'alcohol': row[8]
+            }
+            
+            # Get medical history
+            cursor.execute("""
+                SELECT family_history, previous_injuries, medications, comorbidities
+                FROM medical_history
+                WHERE patient_id = %s
+            """, (patient_id,))
+            
+            history_row = cursor.fetchone()
+            if history_row:
+                patient_data.update({
+                    'family_history': history_row[0] if history_row[0] else [],
+                    'previous_injuries': history_row[1] if history_row[1] else [],
+                    'medications': history_row[2] if history_row[2] else [],
+                    'comorbidities': history_row[3] if history_row[3] else []
+                })
+            else:
+                patient_data.update({
+                    'family_history': [],
+                    'previous_injuries': [],
+                    'medications': [],
+                    'comorbidities': []
+                })
+            
+            return patient_data
+            
+        finally:
+            cursor.close()
     
     def save_diagnosis_session(self, patient_id: int, patient_data: Dict, 
                               diagnosis_results: Dict) -> int:
@@ -377,11 +449,12 @@ class DatabaseManager:
         try:
             cursor.execute("""
                 UPDATE patients
-                SET age = %s, gender = %s, weight = %s, height = %s,
+                SET name = %s, age = %s, gender = %s, weight = %s, height = %s,
                     occupation = %s, activity_level = %s, smoking = %s, 
                     alcohol = %s, updated_at = CURRENT_TIMESTAMP
                 WHERE patient_id = %s
             """, (
+                patient_data.get('name', 'Anonymous'),
                 patient_data.get('age'),
                 patient_data.get('gender'),
                 patient_data.get('weight'),
@@ -392,6 +465,9 @@ class DatabaseManager:
                 patient_data.get('alcohol'),
                 patient_id
             ))
+            
+            # Update medical history
+            self._save_medical_history(patient_id, patient_data, cursor)
             
             self.connection.commit()
             
